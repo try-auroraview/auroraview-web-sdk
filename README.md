@@ -33,6 +33,83 @@ yarn add @auroraview/sdk
 
 ## Quick Start
 
+The following browser and signal APIs require a build containing the
+[Core client changes](https://github.com/try-auroraview/auroraview/pull/571).
+Use `vx just test-package` to build and verify an offline npm archive from this checkout.
+
+### Static HTML and embedded browsers
+
+The package exports `@auroraview/sdk/browser` as a plain script at
+`dist/auroraview.js`. Load a local copy before application code to access
+`window.AuroraViewSDK.createAuroraView()`. AuroraView Unreal injects this same
+public SDK before its frontend fragment; bundled frontends can also import
+`createAuroraView` from `@auroraview/sdk` normally.
+The plain script exposes the shared client and signals without automatically
+starting optional DOM plugins.
+
+The browser build targets Chromium 59 syntax and avoids `globalThis` and
+`Array.prototype.flatMap` requirements. It still needs the host's AuroraView
+bridge; it does not install a transport. Use returned disconnect callbacks or
+`signal.disconnect()` on older hosts without `AbortController`. React/Vue
+adapters and application dependencies have their own browser requirements.
+Native CEF rendering must be verified separately from package/VM checks.
+
+### Signals and owned connections
+
+Use the SDK's signal API instead of repeating bridge setup and subscription
+cleanup in each frontend. Signal names and JSON payloads use the host's existing
+`emit`/`trigger`/`send_event` contract; registering a new signal does not expose
+arbitrary Python or Qt methods.
+
+```typescript
+import { createAuroraView } from '@auroraview/sdk';
+
+const client = createAuroraView();
+const scope = new AbortController();
+const selection = client.signal<{ nodes: string[] }>('scene.selection');
+selection.connect(({ nodes }) => renderSelection(nodes), { signal: scope.signal });
+selection.connect(logFirstSelection, { once: true });
+
+await client.whenReady({ timeoutMs: 5000, signal: scope.signal });
+const nodes = await client.call<string[]>('api.selection');
+await client.signal<{ nodes: string[] }>('selection.request').emit({ nodes });
+
+// When this panel closes, release its subscriptions and any pending ready wait.
+scope.abort();
+selection.disconnect();
+```
+
+Each `signal()` object owns its connections. `disconnect(slot)` removes that
+object's connections to the slot; `disconnect()` removes all of its connections.
+Other panels listening to the same event remain connected. `connect()` also
+returns an idempotent unsubscribe function. A once slot disconnects before it
+runs, including during reentrant host delivery. Sending through `signal.emit()`
+waits for readiness and rejects on failure; RPC operations continue to use `call()`.
+
+React and Vue offer the same component-owned API:
+
+```tsx
+import { useAuroraSignal } from '@auroraview/sdk/react';
+
+// Inside a component: receives host events with current props and disconnects
+// all connections owned by this hook when the component unmounts or name changes.
+const selection = useAuroraSignal<{ nodes: string[] }>('scene.selection', updateSelection);
+```
+
+```typescript
+import { useAuroraSignal } from '@auroraview/sdk/vue';
+
+// Inside setup(): connects on mount and disconnects on unmount.
+const selection = useAuroraSignal<{ nodes: string[] }>('scene.selection', updateSelection);
+```
+
+`whenReady()` now rejects on timeout instead of resolving an unavailable client.
+It also propagates native startup failures and accepts `AbortSignal` cancellation.
+Both framework `useAuroraView()` adapters expose a readiness `error` alongside
+`client` and `isReady`. Existing `on`, `once`, `off`, `call` and `emit` APIs remain
+available. Reuse the same frontend build in standalone clients and host adapters;
+the host must explicitly supply matching event names and business RPC bindings.
+
 ### Vanilla JavaScript/TypeScript
 
 ```typescript

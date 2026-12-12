@@ -22,10 +22,21 @@ const inside = (parent, child) => {
 };
 
 function run(args, cwd, timeout = 60_000) {
-  return execFileSync('vx', args, {
+  return execFileSync(process.execPath, args, {
     cwd, encoding: 'utf8', timeout, maxBuffer: 4 * 1024 * 1024,
     env: { ...process.env, NODE_PATH: '' },
   });
+}
+
+function npm(args, cwd) {
+  // Use npm from the same managed Node distribution, independent of PATH.
+  const directory = path.dirname(process.execPath);
+  const cli = [
+    path.join(directory, 'node_modules/npm/bin/npm-cli.js'),
+    path.resolve(directory, '../lib/node_modules/npm/bin/npm-cli.js'),
+  ].find(file => existsSync(file));
+  assert(cli, 'The managed Node distribution must include npm');
+  return run([cli, ...args], cwd);
 }
 
 async function consume() {
@@ -55,6 +66,7 @@ async function consume() {
     exports.push({ subpath, targets, import: esm, require: cjs });
   }
   assert(metadata.exports['./inject/event-bridge'], 'Missing public injection export');
+  assert(metadata.exports['./browser'], 'Missing public browser SDK export');
 
   // Optional framework peers are intentionally absent. Resolve their entries,
   // but execute the framework-independent root in genuine Node SSR conditions.
@@ -168,8 +180,51 @@ async function consume() {
     delete globalThis.window;
     for (const timer of timers) clearTimeout(timer);
   }
-  return { package: metadata.name, version: metadata.version, node: process.version, exports, checks,
+  const browser = await consumeBrowser(require.resolve('@auroraview/sdk/browser'));
+  return { package: metadata.name, version: metadata.version, node: process.version, exports, checks, browser,
     bridge_sha256: sha256(bridgeFile), optional_framework_peers_executed: false };
+}
+
+async function consumeBrowser(file) {
+  const sent = [], calls = [];
+  const window = {
+    addEventListener() {},
+    auroraview: {
+      _ready: true,
+      trigger() {},
+      call(method, params) { calls.push({ method, params }); return Promise.resolve(params); },
+      invoke(method, params) { calls.push({ method, params }); return Promise.resolve(params); },
+      send_event(event, data) { sent.push({ event, data }); },
+    },
+  };
+  const context = vm.createContext({ window, console: { ...console, log() {}, debug() {} },
+    setTimeout, clearTimeout, setInterval, clearInterval });
+  // Chromium 59 lacks these globals/APIs. This is a VM contract, not CEF proof.
+  vm.runInContext('globalThis = undefined; Array.prototype.flatMap = undefined;', context);
+  const script = new vm.Script(readFileSync(file, 'utf8'), { filename: file });
+  script.runInContext(context);
+  const client = context.AuroraViewSDK.createAuroraView();
+  assert.equal(await client.whenReady(), client);
+  assert.deepEqual(await client.call('tools.echo', { value: false, zero: 0 }), { value: false, zero: 0 });
+  assert.deepEqual(await client.invoke('tools.echo', { value: 0 }), { value: 0 });
+  const owner = client.signal('scene.changed'), other = client.signal('scene.changed');
+  const received = [], independent = [];
+  owner.connect(value => received.push(value));
+  owner.connect(value => received.push(value), { once: true });
+  other.connect(value => independent.push(value));
+  window.auroraview.trigger('scene.changed', false);
+  owner.disconnect();
+  window.auroraview.trigger('scene.changed', 0);
+  assert.deepEqual(received, [false, false]);
+  assert.deepEqual(independent, [false, 0]);
+  await other.emit({ false_value: false, zero: 0 });
+  assert.deepEqual(sent, [{ event: 'scene.changed', data: { false_value: false, zero: 0 } }]);
+  other.disconnect();
+  script.runInContext(context);
+  assert.equal(context.AuroraViewSDK.createAuroraView(), client, 'Reinjection shares the public client');
+  assert.equal(calls.length, 2);
+  return { sha256: sha256(file), legacy_globals: true, calls: true,
+    owned_signals: true, typed_events: true, reinjection: true, native_cef: false };
 }
 
 function pack() {
@@ -188,11 +243,11 @@ function pack() {
   let consumer;
   try {
     receipt.stage = 'build-check';
-    const repository = realpathSync(path.resolve(path.dirname(script), '..'));
-    const packageRoot = repository;
+    const packageRoot = realpathSync(path.resolve(path.dirname(script), '..'));
     assert(existsSync(path.join(packageRoot, 'dist/inject/event_bridge.js')), 'Build SDK first');
     receipt.stage = 'pack';
-    const packed = JSON.parse(run(['npm', 'pack', '--ignore-scripts', '--json',
+    receipt.npm = npm(['--version'], packageRoot).trim();
+    const packed = JSON.parse(npm(['pack', '--ignore-scripts', '--json',
       '--pack-destination', output], packageRoot))[0];
     const tarball = path.join(output, packed.filename);
     assert(inside(output, tarball));
@@ -203,14 +258,14 @@ function pack() {
     temporaryRoot = realpathSync(tmpdir());
     consumer = mkdtempSync(path.join(temporaryRoot, 'auroraview-sdk-consumer-'));
     receipt.consumer_directory = consumer;
-    assert(!inside(repository, realpathSync(consumer)), 'Consumer must be outside the checkout');
+    assert(!inside(packageRoot, realpathSync(consumer)), 'Consumer must be outside the checkout');
     writeFileSync(path.join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
     receipt.stage = 'offline-install';
-    run(['npm', 'install', '--offline', '--ignore-scripts', '--legacy-peer-deps',
+    npm(['install', '--offline', '--ignore-scripts', '--legacy-peer-deps',
       '--no-audit', '--no-fund', '--no-package-lock', tarball], consumer);
     copyFileSync(script, path.join(consumer, 'consumer.mjs'));
     receipt.stage = 'consumer-check';
-    receipt.consumer = JSON.parse(run(['node@22', 'consumer.mjs', '--consumer'], consumer, 20_000));
+    receipt.consumer = JSON.parse(run(['consumer.mjs', '--consumer'], consumer, 20_000));
   } catch (error) {
     failure = error;
     receipt.error = error.message;

@@ -30,6 +30,7 @@ test-e2e: install
 
 # Consume a prebuilt npm pack archive outside this checkout, without registry access.
 check-package output="package-artifacts":
+    vx node@22 tests/package_smoke.mjs
     vx node@22 scripts/check_package.mjs --output "{{output}}"
 
 test-package output="package-artifacts": build (check-package output)
