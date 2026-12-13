@@ -132,7 +132,7 @@ jobs:
       - name: Verify build outputs
         run: |
           ls -la dist/
-          for file in index.js index.cjs index.d.ts react.js vue.js inject/event_bridge.js; do
+          for file in index.js index.cjs index.d.ts react.js vue.js auroraview.js inject/event_bridge.js; do
             test -f "dist/$file" || { echo "Missing dist/$file"; exit 1; }
           done
           echo "All SDK package outputs verified!"
@@ -194,7 +194,7 @@ jobs:
 
   e2e-tests:
     name: E2E Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: [build-package]
     steps:
