@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.16](https://github.com/try-auroraview/auroraview-web-sdk/compare/sdk-v0.5.15...sdk-v0.5.16) (2026-12-15)
+
+
+### Features
+
+* sync browser client, signals and readiness from Core ([#4](https://github.com/try-auroraview/auroraview-web-sdk/issues/4)) ([f9bee12](https://github.com/try-auroraview/auroraview-web-sdk/commit/f9bee1202db6daa9c8e2b81bde6fffca4ff8a496))
+
+
+### Bug Fixes
+
+* **ci:** put the release asset upload on one line ([767e39a](https://github.com/try-auroraview/auroraview-web-sdk/commit/767e39ae3d258835f4dfa7229d986dcdd29ce18a))
+
 ## [0.5.15](https://github.com/try-auroraview/auroraview-web-sdk/compare/sdk-v0.5.14...sdk-v0.5.15) (2026-10-11)
 
 
