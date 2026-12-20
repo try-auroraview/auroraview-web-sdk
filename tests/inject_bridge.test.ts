@@ -715,13 +715,18 @@ describe('event_bridge runtime', () => {
   });
 
   function setupMockDom(framelessResize = true) {
-    const winListeners = new Map<string, Array<(e: unknown) => void>>();
-    const docListeners = new Map<string, Array<(e: unknown) => void>>();
+    type ListenerEntry = { fn: (e: unknown) => void; capture: boolean };
+    const winListeners = new Map<string, ListenerEntry[]>();
+    const docListeners = new Map<string, ListenerEntry[]>();
     const postMessage = vi.fn();
 
     class MockElement {
-      closest() {
-        return null;
+      noResize: boolean;
+      constructor(noResize = false) {
+        this.noResize = noResize;
+      }
+      closest(selector: string) {
+        return selector === '.no-resize' && this.noResize ? this : null;
       }
     }
 
@@ -729,9 +734,9 @@ describe('event_bridge runtime', () => {
     const mockDocument = {
       readyState: 'loading',
       documentElement: { style: mockRootStyle },
-      addEventListener: vi.fn((type: string, fn: (e: unknown) => void) => {
+      addEventListener: vi.fn((type: string, fn: (e: unknown) => void, capture = false) => {
         const list = docListeners.get(type) ?? [];
-        list.push(fn);
+        list.push({ fn, capture: Boolean(capture) });
         docListeners.set(type, list);
       }),
     };
@@ -742,9 +747,9 @@ describe('event_bridge runtime', () => {
       location: { href: 'https://auroraview.localhost/index.html' },
       __AURORAVIEW_FRAMELESS_RESIZE__: framelessResize,
       ipc: { postMessage },
-      addEventListener: vi.fn((type: string, fn: (e: unknown) => void) => {
+      addEventListener: vi.fn((type: string, fn: (e: unknown) => void, capture = false) => {
         const list = winListeners.get(type) ?? [];
-        list.push(fn);
+        list.push({ fn, capture: Boolean(capture) });
         winListeners.set(type, list);
       }),
       dispatchEvent: vi.fn(),
@@ -754,7 +759,15 @@ describe('event_bridge runtime', () => {
     (globalThis as Record<string, unknown>).document = mockDocument;
     (globalThis as Record<string, unknown>).window = mockWindow;
 
-    return { mockWindow, mockDocument, mockRootStyle, postMessage, docListeners, MockElement };
+    return {
+      mockWindow,
+      mockDocument,
+      mockRootStyle,
+      postMessage,
+      docListeners,
+      winListeners,
+      MockElement,
+    };
   }
 
   it('sends window.start_drag and window.start_resize via command IPC', async () => {
@@ -778,6 +791,23 @@ describe('event_bridge runtime', () => {
       cmd: 'window.start_resize',
       payload: { direction: 'nw' },
     });
+  });
+
+  it('rejects invalid and prototype-chain resize directions', async () => {
+    const { mockWindow, postMessage } = setupMockDom(false);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await import('../src/inject/event_bridge');
+
+    const av = mockWindow.auroraview as Record<string, (...args: unknown[]) => unknown>;
+    const before = postMessage.mock.calls.length;
+    av.startResize('constructor');
+    av.startResize('toString');
+    av.startResize('__proto__');
+    av.startResize('diagonal');
+    av.startResize('');
+
+    expect(postMessage.mock.calls.length).toBe(before);
+    expect(warnSpy).toHaveBeenCalledTimes(5);
   });
 
   it('supports once(), namespace wildcard window:*, and _dispatchBatch()', async () => {
@@ -810,6 +840,46 @@ describe('event_bridge runtime', () => {
     expect(exactFn).toHaveBeenCalledTimes(1);
   });
 
+  it('skips handlers removed via off() during dispatch and guards stale unsubscribe closures', async () => {
+    const { mockWindow } = setupMockDom(false);
+    await import('../src/inject/event_bridge');
+
+    const av = mockWindow.auroraview as Record<string, (...args: unknown[]) => unknown>;
+
+    // Case 1: off(event, handlerB) during handlerA prevents handlerB from running
+    const handlerB = vi.fn();
+    const handlerA = vi.fn(() => {
+      av.off('custom:one', handlerB);
+    });
+    av.on('custom:one', handlerA);
+    av.on('custom:one', handlerB);
+    av.trigger('custom:one', { step: 1 });
+    expect(handlerA).toHaveBeenCalledTimes(1);
+    expect(handlerB).not.toHaveBeenCalled();
+
+    // Case 2: off(event) without handler argument clears the set so subsequent listeners do not run
+    const handlerD = vi.fn();
+    const handlerC = vi.fn(() => {
+      av.off('custom:all');
+    });
+    av.on('custom:all', handlerC);
+    av.on('custom:all', handlerD);
+    av.trigger('custom:all', { step: 2 });
+    expect(handlerC).toHaveBeenCalledTimes(1);
+    expect(handlerD).not.toHaveBeenCalled();
+
+    // Case 3: stale unsubscribe closure after off(event) + re-register does not remove the new set
+    const oldHandler = vi.fn();
+    const newHandler = vi.fn();
+    const staleUnsub = av.on('custom:rebind', oldHandler) as () => void;
+    av.off('custom:rebind');
+    av.on('custom:rebind', newHandler);
+    staleUnsub();
+    av.trigger('custom:rebind', { step: 3 });
+    expect(oldHandler).not.toHaveBeenCalled();
+    expect(newHandler).toHaveBeenCalledTimes(1);
+  });
+
   it('auto-resize edges update cursor on edge hover and call startResize on mousedown', async () => {
     const { mockRootStyle, postMessage, docListeners, MockElement } = setupMockDom(true);
     await import('../src/inject/event_bridge');
@@ -820,17 +890,21 @@ describe('event_bridge runtime', () => {
     expect(mousedown.length).toBeGreaterThan(0);
 
     // Move to bottom-right corner (798, 598) -> 'se' -> nwse-resize
-    mousemove.forEach((fn) => fn({ clientX: 798, clientY: 598, buttons: 0, target: new MockElement() }));
+    mousemove.forEach(({ fn }) =>
+      fn({ clientX: 798, clientY: 598, buttons: 0, target: new MockElement() })
+    );
     expect(mockRootStyle.cursor).toBe('nwse-resize');
 
     // Move inside client area (400, 300) -> cursor restored
-    mousemove.forEach((fn) => fn({ clientX: 400, clientY: 300, buttons: 0, target: new MockElement() }));
+    mousemove.forEach(({ fn }) =>
+      fn({ clientX: 400, clientY: 300, buttons: 0, target: new MockElement() })
+    );
     expect(mockRootStyle.cursor).toBe('');
 
     // Mousedown on top-left corner (2, 2) triggers startResize('nw')
     const preventDefault = vi.fn();
     const stopImmediatePropagation = vi.fn();
-    mousedown.forEach((fn) =>
+    mousedown.forEach(({ fn }) =>
       fn({
         button: 0,
         clientX: 2,
@@ -849,5 +923,126 @@ describe('event_bridge runtime', () => {
     });
     expect(preventDefault).toHaveBeenCalled();
     expect(stopImmediatePropagation).toHaveBeenCalled();
+  });
+
+  it('ignores descendant mouseleave and non-window capture blur, resets on document/window leave', async () => {
+    const {
+      mockWindow,
+      mockDocument,
+      mockRootStyle,
+      docListeners,
+      winListeners,
+      MockElement,
+    } = setupMockDom(true);
+    await import('../src/inject/event_bridge');
+
+    const mousemove = docListeners.get('mousemove') ?? [];
+    const mouseleave = docListeners.get('mouseleave') ?? [];
+    const blur = winListeners.get('blur') ?? [];
+    expect(mouseleave.length).toBe(1);
+    expect(blur.length).toBeGreaterThanOrEqual(2);
+
+    const childEl = new MockElement();
+    // Hover right edge (798, 300) -> 'e' -> ew-resize
+    mousemove.forEach(({ fn }) =>
+      fn({ clientX: 798, clientY: 300, buttons: 0, target: childEl })
+    );
+    expect(mockRootStyle.cursor).toBe('ew-resize');
+    expect(mockWindow.__auroraview_active_resize_edge).toBe('e');
+
+    // Descendant mouseleave must NOT reset cursor or active edge
+    mouseleave.forEach(({ fn }) => fn({ target: childEl }));
+    expect(mockRootStyle.cursor).toBe('ew-resize');
+    expect(mockWindow.__auroraview_active_resize_edge).toBe('e');
+
+    // Leaving documentElement resets cursor and active edge
+    mouseleave.forEach(({ fn }) => fn({ target: mockDocument.documentElement }));
+    expect(mockRootStyle.cursor).toBe('');
+    expect(mockWindow.__auroraview_active_resize_edge).toBeNull();
+
+    // Hover edge again and verify leaving document also resets
+    mousemove.forEach(({ fn }) =>
+      fn({ clientX: 798, clientY: 300, buttons: 0, target: childEl })
+    );
+    expect(mockRootStyle.cursor).toBe('ew-resize');
+    mouseleave.forEach(({ fn }) => fn({ target: mockDocument }));
+    expect(mockRootStyle.cursor).toBe('');
+    expect(mockWindow.__auroraview_active_resize_edge).toBeNull();
+
+    // Hover edge again and verify auto-resize blur listener uses capture=false
+    mousemove.forEach(({ fn }) =>
+      fn({ clientX: 798, clientY: 300, buttons: 0, target: childEl })
+    );
+    expect(mockRootStyle.cursor).toBe('ew-resize');
+    const captureBlur = blur.filter((entry) => entry.capture);
+    const bubbleBlur = blur.filter((entry) => !entry.capture);
+    expect(bubbleBlur.length).toBe(1);
+
+    // Capture-phase blur listeners (e.g. descendant input blur) must not clear resize edge
+    captureBlur.forEach(({ fn }) => fn({ target: childEl }));
+    expect(mockRootStyle.cursor).toBe('ew-resize');
+    expect(mockWindow.__auroraview_active_resize_edge).toBe('e');
+
+    // Window blur (capture=false) resets cursor and active edge
+    bubbleBlur.forEach(({ fn }) => fn({ target: mockWindow }));
+    expect(mockRootStyle.cursor).toBe('');
+    expect(mockWindow.__auroraview_active_resize_edge).toBeNull();
+  });
+
+  it('suppresses auto-resize inside .no-resize and handles setConfig updates safely', async () => {
+    const { mockWindow, mockRootStyle, postMessage, docListeners, MockElement } = setupMockDom(true);
+    await import('../src/inject/event_bridge');
+
+    const av = mockWindow.auroraview as Record<string, (...args: unknown[]) => unknown>;
+    const mousemove = docListeners.get('mousemove') ?? [];
+    const mousedown = docListeners.get('mousedown') ?? [];
+    const noResizeEl = new MockElement(true);
+    const normalEl = new MockElement(false);
+
+    // Hover edge first so cursor is active
+    mousemove.forEach(({ fn }) =>
+      fn({ clientX: 2, clientY: 300, buttons: 0, target: normalEl })
+    );
+    expect(mockRootStyle.cursor).toBe('ew-resize');
+    expect(mockWindow.__auroraview_active_resize_edge).toBe('w');
+
+    // Moving onto .no-resize clears cursor and blocks mousedown resize
+    mousemove.forEach(({ fn }) =>
+      fn({ clientX: 2, clientY: 300, buttons: 0, target: noResizeEl })
+    );
+    expect(mockRootStyle.cursor).toBe('');
+    expect(mockWindow.__auroraview_active_resize_edge).toBeNull();
+
+    const beforeNoResize = postMessage.mock.calls.length;
+    mousedown.forEach(({ fn }) =>
+      fn({
+        button: 0,
+        clientX: 2,
+        clientY: 300,
+        target: noResizeEl,
+        preventDefault: vi.fn(),
+        stopImmediatePropagation: vi.fn(),
+      })
+    );
+    expect(postMessage.mock.calls.length).toBe(beforeNoResize);
+
+    // Non-finite resizeBorderPx (Infinity) is ignored; valid positive value applies
+    av.setConfig({ resizeBorderPx: Number.POSITIVE_INFINITY });
+    mousemove.forEach(({ fn }) =>
+      fn({ clientX: 12, clientY: 300, buttons: 0, target: normalEl })
+    );
+    expect(mockRootStyle.cursor).toBe('');
+
+    av.setConfig({ resizeBorderPx: 16 });
+    mousemove.forEach(({ fn }) =>
+      fn({ clientX: 12, clientY: 300, buttons: 0, target: normalEl })
+    );
+    expect(mockRootStyle.cursor).toBe('ew-resize');
+    expect(mockWindow.__auroraview_active_resize_edge).toBe('w');
+
+    // Disabling framelessResize via setConfig immediately clears active edge cursor/state
+    av.setConfig({ framelessResize: false });
+    expect(mockRootStyle.cursor).toBe('');
+    expect(mockWindow.__auroraview_active_resize_edge).toBeNull();
   });
 });

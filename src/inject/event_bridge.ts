@@ -72,6 +72,8 @@
     resizeBorderPx: 6,
   };
 
+  let resetEdgeCursor: (() => void) | null = null;
+
   function applyConfig(partial?: AuroraViewConfig): void {
     if (!partial) return;
     if (typeof partial.callTimeoutMs === 'number') {
@@ -85,8 +87,15 @@
     }
     if (typeof partial.framelessResize === 'boolean') {
       config.framelessResize = partial.framelessResize;
+      if (!partial.framelessResize) {
+        resetEdgeCursor?.();
+      }
     }
-    if (typeof partial.resizeBorderPx === 'number' && partial.resizeBorderPx > 0) {
+    if (
+      typeof partial.resizeBorderPx === 'number' &&
+      Number.isFinite(partial.resizeBorderPx) &&
+      partial.resizeBorderPx > 0
+    ) {
       config.resizeBorderPx = partial.resizeBorderPx;
     }
   }
@@ -373,7 +382,7 @@
       // Return unsubscribe function
       return () => {
         handlers.delete(handler);
-        if (handlers.size === 0) {
+        if (handlers.size === 0 && eventHandlers.get(event) === handlers) {
           eventHandlers.delete(event);
         }
         debugLog('Unregistered handler for event:', event);
@@ -412,11 +421,12 @@
               handlers.delete(fn);
             }
           });
-          if (handlers.size === 0) {
+          if (handlers.size === 0 && eventHandlers.get(event) === handlers) {
             eventHandlers.delete(event);
           }
         }
       } else {
+        eventHandlers.get(event)?.clear();
         eventHandlers.delete(event);
       }
     },
@@ -450,6 +460,7 @@
         if (!set || set.size === 0) return 0;
         let count = 0;
         Array.from(set).forEach(function (handler) {
+          if (!set.has(handler)) return;
           try {
             handler(arg);
             count++;
@@ -652,7 +663,9 @@
         southwest: 'sw',
         bottomleft: 'sw',
       };
-      const dir = aliasMap[normalized];
+      const dir = Object.prototype.hasOwnProperty.call(aliasMap, normalized)
+        ? aliasMap[normalized]
+        : undefined;
       if (!dir) {
         console.warn('[AuroraView] Invalid resize direction:', direction);
         return;
@@ -726,6 +739,8 @@
           w.__auroraview_active_resize_edge = dir;
         }
 
+        resetEdgeCursor = () => setEdgeCursor(null);
+
         function isNoResize(target: EventTarget | null): boolean {
           return target instanceof Element && target.closest('.no-resize') !== null;
         }
@@ -762,8 +777,16 @@
           true
         );
 
-        document.addEventListener('mouseleave', () => setEdgeCursor(null), true);
-        window.addEventListener('blur', () => setEdgeCursor(null), true);
+        document.addEventListener(
+          'mouseleave',
+          (e: MouseEvent) => {
+            if (e.target === document || e.target === document.documentElement) {
+              setEdgeCursor(null);
+            }
+          },
+          true
+        );
+        window.addEventListener('blur', () => setEdgeCursor(null), false);
       } catch (e) {
         console.warn('[AuroraView] Failed to install auto resize edges:', e);
       }
