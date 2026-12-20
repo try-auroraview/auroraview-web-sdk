@@ -217,6 +217,12 @@ interface AuroraViewClient {
   
   // Fire-and-forget event to Python
   emit(event: string, data?: unknown): void;
+
+  // Send zero-roundtrip native window command (e.g., start_drag, start_resize, minimize)
+  command(command: string, payload?: Record<string, unknown>): void;
+
+  // Initiate native frameless edge/corner resize ('n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw')
+  startResize(direction: 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'): void;
   
   // Subscribe to events from Python
   on<T>(event: string, handler: (data: T) => void): () => void;
