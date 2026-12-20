@@ -389,7 +389,7 @@ The SDK is designed to work within AuroraView's WebView environment. It requires
 
 ## Development
 
-Commands run through [`vx`](https://github.com/loonghao/vx) so the toolchain is pinned for every contributor.
+Commands run through [`vx`](https://github.com/vx-org/vx) so the toolchain is pinned for every contributor.
 
 ```bash
 just              # list recipes
@@ -421,6 +421,7 @@ MIT © [AuroraView Contributors](https://github.com/try-auroraview/auroraview-we
 
 ## Links
 
+- [AuroraView Website](https://try-auroraview.github.io/) · [llms.txt](https://try-auroraview.github.io/llms.txt)
 - [Documentation](https://try-auroraview.github.io/auroraview/)
 - [AuroraView core (Rust + Python)](https://github.com/try-auroraview/auroraview)
 - [Issue Tracker](https://github.com/try-auroraview/auroraview-web-sdk/issues)
